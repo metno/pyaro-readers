@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyaro_readers"
-version = "0.1.13.dev3"
+version = "0.1.13.dev4"
 authors = [{ name = "MET Norway" }]
 description = "implementations of pyaerocom reading plugings using pyaro as interface"
 readme = "README.md"
@@ -32,6 +32,7 @@ dependencies = [
     "cf-units",
     "pydap",
     "polars[pyarrow]",
+    "pyyaml",
 ]
 
 [project.urls]
@@ -57,7 +58,7 @@ ghostreader = "pyaro_readers.ghostreader:GHOSTTimeseriesEngine"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"*" = ["*.csv", "*.toml", "*.json"]
+"*" = ["*.csv", "*.toml", "*.json", "*.yaml"]
 
 [project.optional-dependencies]
 test = ["pre-commit", ]

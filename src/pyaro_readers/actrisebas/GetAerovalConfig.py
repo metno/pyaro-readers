@@ -1,6 +1,25 @@
 import abc
 import logging
+import re
 from copy import deepcopy
+from pathlib import Path
+
+import yaml
+
+
+class _StrictBoolLoader(yaml.SafeLoader):
+    """SafeLoader that only treats true/false as booleans (so NO, no, yes, on stay strings)"""
+
+
+_StrictBoolLoader.yaml_implicit_resolvers = {
+    ch: [(tag, rx) for tag, rx in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for ch, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_StrictBoolLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool",
+    re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+    list("tTfF"),
+)
 
 
 class AerovalConfig(abc.ABC):
@@ -34,6 +53,8 @@ class AerovalConfig(abc.ABC):
         """create ACTRIS-EBAS configuration from list of variables"""
         obs_config_dict = {}
         for _idx, _var in enumerate(vars):
+            _omit_stations_data = get_omit_stations_names()
+
             _obs_dict = {}
             conf_name = f"{conf_base_name}-{_var}"
             pyaro_name = f"{obs_id_base_name}-{_idx}"
@@ -62,6 +83,36 @@ class AerovalConfig(abc.ABC):
             obs_config_dict[conf_name] = deepcopy(_obs_dict)
 
         return obs_config_dict
+
+    @staticmethod
+    def get_omit_stations_names(
+        filename: str = "omit_stations_names.yaml",
+    ) -> dict:
+        """read the omit-stations YAML file located next to this module"""
+        path = Path(__file__).resolve().parent / filename
+        with open(path, encoding="utf-8") as f:
+            yaml_data = yaml.load(f, Loader=_StrictBoolLoader) or {}
+        ret_data = {}
+        var_data = yaml_data.pop("variables")
+        for year in yaml_data:
+            year_dict = {}
+            for alias in yaml_data[year]:
+                if year not in year_dict:
+                    year_dict[year] = {}
+                if alias == "ALL":
+                    continue
+                vars = var_data[alias]
+
+                for var in vars:
+                    _year_stations = yaml_data[year][alias]
+                    _year_stations.extend(yaml_data[year]["ALL"])
+                    year_dict[year][var] = _year_stations.copy()
+            year_dict[year]["ALL"] = yaml_data[year]["ALL"]
+            try:
+                ret_data[year] = year_dict[year]
+            except KeyError:
+                pass
+        return ret_data
 
     @staticmethod
     def get_time_filter_str(start_year: int, end_year: int) -> dict:

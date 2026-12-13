@@ -7,6 +7,8 @@ import pyaro.timeseries
 
 import pyaerocom
 
+from pyaro_readers.actrisebas.GetAerovalConfig import AerovalConfig
+
 # from pyaro.timeseries.Wrappers import VariableNameChangingReader
 
 logger = logging.getLogger(__name__)
@@ -136,6 +138,13 @@ class TestActrisEbasTimeSeriesReader(unittest.TestCase):
     #         self.assertGreaterEqual(len(ts.stations()), 2)
     #         self.assertGreaterEqual(len(ts.data(ts.variables()[0])), 1000)
     #         self.assertIn("revision", ts.metadata())
+
+    def test_omit_station_names(self):
+        omit = AerovalConfig.get_omit_stations_names()
+        self.assertIsInstance(omit, dict)
+        self.assertIn("variables", omit)
+        self.assertIn("NO", omit["variables"])
+        self.assertNotIn(False, omit["variables"])
 
 
 if __name__ == "__main__":
