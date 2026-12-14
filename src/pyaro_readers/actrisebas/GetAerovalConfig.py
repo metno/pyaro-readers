@@ -7,8 +7,13 @@ from pathlib import Path
 import yaml
 
 
+# the following is to remove the default interpretation of yes/no as booleans in YAML
+# Invented by AI
+
+
 class _StrictBoolLoader(yaml.SafeLoader):
-    """SafeLoader that only treats true/false as booleans (so NO, no, yes, on stay strings)"""
+    """SafeLoader that only treats true/false as booleans (so NO, no, yes, on stay
+    strings)"""
 
 
 _StrictBoolLoader.yaml_implicit_resolvers = {
@@ -22,23 +27,42 @@ _StrictBoolLoader.add_implicit_resolver(
 )
 
 
+# Class to create an aeroval configuration for ACTRIS-EBAS
+# one obs network per variable because the reader has some problems with more than one \
+# variable at a time
 class AerovalConfig(abc.ABC):
+    DEFAULT_OMIT_STATIONS_DATA = {}
     """Small helper class to get a working Aeroval configuration"""
-
-    def __init__(self):
-        pass
-
     DEFAULT_WEB_NAME = "ACTRIS-EBAS-d"
     DEFAULT_TS_TYPE = "daily"
     DEFAULT_VERT_TYPE = "Surface"
     DEFAULT_CONF_BASE_NAME = "ACTRIS-EBAS-d-tc"
     DEFAULT_OBS_ID_BASE_NAME = "ACTRIS-EBAS-d"
     DEFAULT_READER_ID = "actrisebas"
+    DEFAULT_START_YEAR = 1990
+    DEFAULT_END_YEAR = 2030
     DEFAULT_TIME_FILTER = {
         "time_bounds": {
-            "startend_include": [("1990-01-01 00:00:00", "2030-01-01 00:00:00")]
-        }
+            "startend_include": [
+                ("1990-01-01 00:00:00", "2030-12-31 23:59:59"),
+            ],
+        },
     }
+
+    def __init__(self):
+        self.omit_def_data = self.get_omit_stations_names()
+        self.start_year = self.DEFAULT_START_YEAR
+        self.end_year = self.DEFAULT_END_YEAR
+        self.default_time_filter = {
+            "time_bounds": {
+                "startend_include": [
+                    (
+                        f"{self.start_year}-01-01 00:00:00",
+                        f"{self.end_year}-01-01 00:00:00",
+                    ),
+                ],
+            },
+        }
 
     @staticmethod
     def get_actris_ebas_config(
@@ -49,11 +73,20 @@ class AerovalConfig(abc.ABC):
         conf_base_name: str = DEFAULT_CONF_BASE_NAME,
         obs_id_base_name: str = DEFAULT_OBS_ID_BASE_NAME,
         time_filter: dict = DEFAULT_TIME_FILTER,
+        start_year: int = DEFAULT_START_YEAR,
+        end_year: int = DEFAULT_END_YEAR,
+        omit_stations_data: dict | None = None,
     ) -> dict:
         """create ACTRIS-EBAS configuration from list of variables"""
         obs_config_dict = {}
+        if start_year != AerovalConfig.DEFAULT_START_YEAR:
+            end_year = start_year + 1
         for _idx, _var in enumerate(vars):
-            _omit_stations_data = get_omit_stations_names()
+            _omit_stations_data = (
+                omit_stations_data
+                if omit_stations_data is not None
+                else AerovalConfig.DEFAULT_OMIT_STATIONS_DATA
+            )
 
             _obs_dict = {}
             conf_name = f"{conf_base_name}-{_var}"
@@ -61,14 +94,25 @@ class AerovalConfig(abc.ABC):
             var_filter = {"variables": {"include": [_var]}}
             time_filter = {
                 "time_bounds": {
-                    "startend_include": [("2023-01-01 00:00:00", "2025-01-01 00:00:00")]
-                }
+                    "startend_include": [
+                        (f"{start_year}-01-01 00:00:00", f"{end_year}-01-01 00:00:00")
+                    ],
+                },
             }
+            if _omit_stations_data is not None:
+                if start_year in _omit_stations_data:
+                    if _var in _omit_stations_data[start_year]:
+                        _year_omit_stations = _omit_stations_data[start_year][_var]
+                        station_filter = {"stations": {"exclude": _year_omit_stations}}
             pyaro_config_dict = dict(
                 name=conf_name,
                 reader_id=AerovalConfig.DEFAULT_READER_ID,
                 filename_or_obj_or_url="",
-                filters={**var_filter, **time_filter},
+                filters={
+                    **var_filter,
+                    **time_filter,
+                    **(station_filter if "station_filter" in locals() else {}),
+                },
             )
 
             _obs_dict = dict(
@@ -120,8 +164,11 @@ class AerovalConfig(abc.ABC):
         time_str = {
             "time_bounds": {
                 "startend_include": [
-                    (f"{start_year}-01-01 00:00:00", f"{end_year}-12-31 23:59:59")
-                ]
-            }
+                    (f"{start_year}-01-01 00:00:00", f"{end_year}-12-31 23:59:59"),
+                ],
+            },
         }
         return time_str
+
+
+AerovalConfig.DEFAULT_OMIT_STATIONS_DATA = AerovalConfig.get_omit_stations_names()
