@@ -70,8 +70,10 @@ def _station_name(dt: xr.Dataset, file: str) -> str:
     """Returns the station name of a HARP file.
 
     Uses the `site_code` variable (e.g. ``CMN`` for GAW, ``220930002`` for
-    AirNow). Files without it fall back to the third ``-``-separated part of
-    the file name, as for the first (SINCA) data revisions.
+    AirNow). Files without it fall back to the file name: the first purely
+    numeric ``-``-separated part after the network prefix (station id, e.g.
+    ``271`` in ``sinca-271-202611-<upload>.nc`` or ``220`` in
+    ``sinca-surface-220-999999-001.nc``), else the third part.
 
     Args:
         dt: Open HARP dataset.
@@ -81,7 +83,8 @@ def _station_name(dt: xr.Dataset, file: str) -> str:
         The station name.
     """
     if "site_code" not in dt:
-        return os.path.basename(file).split("-")[2]
+        parts = os.path.basename(file).split("-")
+        return next((p for p in parts[1:] if p.isdigit()), parts[2])
     code = dt["site_code"].to_numpy().item()
     name = (code.decode() if isinstance(code, bytes) else str(code)).strip("\x00 ")
     assert name, f"{file}: empty site_code"
@@ -416,6 +419,7 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
         filters=[],
         vars_to_read: list[str] = None,
         n_workers: int | None = None,
+        station_prefix: str = "",
     ):
         """
         Args:
@@ -425,7 +429,10 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
             n_workers: Number of processes used to read files in parallel.
                 Defaults to the number of CPUs, at most MAX_DEFAULT_WORKERS.
                 1 reads serially in the current process.
+            station_prefix: Text put in front of every station name, e.g.
+                ``"sinca"`` gives ``sinca271`` for station 271.
         """
+        self._station_prefix = station_prefix
         self._filters = filters
         realpath = Path(file).resolve()
 
@@ -533,6 +540,7 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
             chunks: Per variable, the (file content, values) of all files so far.
             units: Units per variable, taken from the first file with the variable.
         """
+        content.station = self._station_prefix + content.station
         for varname, (var_units, values) in content.variables.items():
             chunks.setdefault(varname, []).append((content, values))
             if units.setdefault(varname, var_units) != var_units:

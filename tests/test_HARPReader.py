@@ -90,6 +90,37 @@ class TestHARPStationName(unittest.TestCase):
             with xr.open_dataset(path) as dt:
                 self.assertEqual(_station_name(dt, path), "220")
 
+    def test_fallback_monthly_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._open(tmp, "sinca-271-202611-20261201T123336.nc", None)
+            with xr.open_dataset(path) as dt:
+                self.assertEqual(_station_name(dt, path), "271")
+
+
+class TestHARPStationPrefix(unittest.TestCase):
+    """station_prefix is put in front of the station names."""
+
+    def test_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ds = xr.Dataset(
+                {
+                    "NO2_volume_mixing_ratio": ("time", np.ones(2), {"units": "ppb"}),
+                    "datetime_start": ("time", np.array([0.0, 1.0])),
+                    "datetime_stop": ("time", np.array([1.0, 2.0])),
+                    "latitude": ("time", np.full(2, 10.0)),
+                    "longitude": ("time", np.full(2, 20.0)),
+                    "altitude": ("time", np.full(2, 5.0)),
+                },
+                attrs={"Conventions": "HARP-1.0"},
+            )
+            ds["datetime_start"].attrs["units"] = "days since 2000-01-01"
+            ds["datetime_stop"].attrs["units"] = "days since 2000-01-01"
+            ds.to_netcdf(os.path.join(tmp, "sinca-271-202611-20261201T123336.nc"))
+            for prefix, expected in (("sinca", "sinca271"), ("", "271")):
+                reader = AeronetHARPReader(tmp, n_workers=1, station_prefix=prefix)
+                self.assertEqual(list(reader.stations()), [expected])
+                self.assertEqual(set(reader.data("NO2_volume_mixing_ratio").stations), {expected})
+
 
 class TestHARPRevisionDate(unittest.TestCase):
     """metadata() revision from the history attribute or the file name."""
