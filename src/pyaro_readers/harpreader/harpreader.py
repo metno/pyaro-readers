@@ -130,12 +130,32 @@ def _load_file(file: str, vars_to_read: list[str] | None) -> _FileContent:
                 logger.debug(f"{varname} has no units in {file}, using dimensionless")
                 units = "1"
             variables[varname] = (_cf_units(units), var.to_numpy())
-
+        try:
+            lat = float(dt["latitude"])
+            lon = float(dt["longitude"])
+            alt = float(dt["altitude"])
+        except TypeError:
+            # logger.warning(
+            #     f"{file}: Extracting latitude, longitude, and altitude from array data"
+            # )
+            try:
+                if np.unique(dt["latitude"].data).size == 1:
+                    lat = float(dt["latitude"].data[0])
+                    lon = float(dt["longitude"].data[0])
+                    alt = float(dt["altitude"].data[0])
+                else:
+                    raise ValueError(
+                        f"{file}: latitude, longitude, or altitude is not a valid float"
+                    )
+            except Exception as e:
+                raise ValueError(
+                    f"{file}: latitude, longitude, or altitude is not a valid float"
+                )
         return _FileContent(
             station=_station_name(dt, file),
-            latitude=float(dt["latitude"]),
-            longitude=float(dt["longitude"]),
-            altitude=float(dt["altitude"]),
+            latitude=lat,
+            longitude=lon,
+            altitude=alt,
             start_time=start_time,
             stop_time=stop_time,
             variables=variables,
