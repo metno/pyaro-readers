@@ -21,11 +21,6 @@ import datetime
 from functools import cache
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from pyaro_readers.harpreader.file_naming import (
-    HARPReaderException,
-    parse_file_name,
-    resolve_templates,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -71,42 +66,29 @@ class _FileContent:
     variables: dict[str, tuple[str, np.ndarray]]
 
 
-def _station_name(dt: xr.Dataset, file: str, templates: tuple[str, ...]) -> str:
+def _station_name(dt: xr.Dataset, file: str) -> str:
     """Returns the station name of a HARP file.
 
     Uses the `site_code` variable (e.g. ``CMN`` for GAW, ``220930002`` for
-    AirNow) if the file has it, else the ``{station}`` of the file name
-    template. Nothing else is tried: a wrong name is worse than an error.
+    AirNow). Files without it fall back to the third ``-``-separated part of
+    the file name, as for the first (SINCA) data revisions.
 
     Args:
         dt: Open HARP dataset.
-        file: Path of the file.
-        templates: File name templates, see file_naming.
+        file: Path of the file, used for the fallback.
 
     Returns:
         The station name.
-
-    Raises:
-        HARPReaderException: If the file has no `site_code` and its name matches
-            none of the templates.
     """
     if "site_code" not in dt:
-        info = parse_file_name(file, templates)
-        if info is None:
-            raise HARPReaderException(
-                f"{file}: no site_code in the file and the name matches no "
-                "naming scheme, so the station is unknown (see naming_scheme)"
-            )
-        return info.station
+        return os.path.basename(file).split("-")[2]
     code = dt["site_code"].to_numpy().item()
     name = (code.decode() if isinstance(code, bytes) else str(code)).strip("\x00 ")
     assert name, f"{file}: empty site_code"
     return name
 
 
-def _load_file(
-    file: str, vars_to_read: list[str] | None, templates: tuple[str, ...]
-) -> _FileContent:
+def _load_file(file: str, vars_to_read: list[str] | None) -> _FileContent:
     """Opens a HARP file once and extracts the requested time series.
 
     Module level function so that it can run in worker processes.
@@ -114,7 +96,6 @@ def _load_file(
     Args:
         file: Path of the HARP netCDF file.
         vars_to_read: Variables to read, or None to read all time series.
-        templates: File name templates, see file_naming.
 
     Returns:
         The content of the file.
@@ -171,7 +152,7 @@ def _load_file(
                     f"{file}: latitude, longitude, or altitude is not a valid float"
                 )
         return _FileContent(
-            station=_station_name(dt, file, templates),
+            station=_station_name(dt, file),
             latitude=lat,
             longitude=lon,
             altitude=alt,
@@ -257,9 +238,7 @@ def _parse_date_token(token: str) -> tuple[datetime.datetime, str] | None:
     return date, granularity
 
 
-def _file_time_span(
-    file: str, templates: tuple[str, ...] = ()
-) -> tuple[np.datetime64, np.datetime64] | None:
+def _file_time_span(file: str) -> tuple[np.datetime64, np.datetime64] | None:
     """Conservative time span of the data in a file, from its name only.
 
     The name is split on ``-`` and ``.``. The first date-like token is the data
@@ -269,26 +248,18 @@ def _file_time_span(
     token and a day otherwise, extended to the second token if that one is
     later (GAW end time), and widened by FILE_TIME_MARGIN on both sides.
 
-    A ``{data_date}`` from a matching file name template is used instead of
-    the guess from the tokens.
-
     Args:
         file: Path of the HARP netCDF file.
-        templates: File name templates, see file_naming.
 
     Returns:
         (first, last) of the span, or None if the file name is not understood.
     """
-    info = parse_file_name(file, templates)
-    if info is not None and info.data_date is not None:
-        data_dates = [(info.data_date, info.data_granularity)]
-    else:
-        tokens = re.split(r"[-.]", os.path.basename(file))
-        dates = [(i, p) for i, t in enumerate(tokens) if (p := _parse_date_token(t))]
-        if len(dates) < 2:
-            return None
-        # the last date token is the upload date and does not describe the data
-        data_dates = [p for _, p in dates[:-1]]
+    tokens = re.split(r"[-.]", os.path.basename(file))
+    dates = [(i, p) for i, t in enumerate(tokens) if (p := _parse_date_token(t))]
+    if len(dates) < 2:
+        return None
+    # the last date token is the upload date and does not describe the data
+    data_dates = [p for _, p in dates[:-1]]
     first, granularity = data_dates[0]
     if granularity == "month":
         last = (first + datetime.timedelta(days=32)).replace(day=1)
@@ -368,9 +339,7 @@ def _span_overlaps_time_filters(
     return True
 
 
-def _discover_files(
-    root: Path, mask: str, filters: list, templates: tuple[str, ...] = ()
-) -> tuple[list[str], int]:
+def _discover_files(root: Path, mask: str, filters: list) -> tuple[list[str], int]:
     """Finds the files below root, skipping those outside the time filters.
 
     Directories named ``<year>/<month>/<day>`` outside the include time bounds
@@ -381,7 +350,6 @@ def _discover_files(
         root: Directory to search.
         mask: Glob pattern of the files, e.g. ``*.nc``.
         filters: The pyaro filter objects of the reader.
-        templates: File name templates, see file_naming.
 
     Returns:
         The sorted selected files and the number of files seen in entered folders.
@@ -397,27 +365,25 @@ def _discover_files(
         )
         for name in sorted(fnmatch.filter(filenames, mask)):
             n_seen += 1
-            if _span_overlaps_time_filters(
-                _file_time_span(name, templates), filters
-            ):
+            if _span_overlaps_time_filters(_file_time_span(name), filters):
                 selected.append(os.path.join(dirpath, name))
     return sorted(selected), n_seen
 
 
-def _revision_date(
-    file: str, templates: tuple[str, ...] = ()
-) -> datetime.datetime | None:
+class HARPReaderException(Exception):
+    """Raised when a HARP file or directory cannot be used."""
+
+
+def _revision_date(file: str) -> datetime.datetime | None:
     """Finds the date at which a file was created/revised.
 
     Tries, in order, the date at the start of the `history` attribute
-    (``HISTORY_DATE_FORMAT``) and the upload date, the ``{upload}`` of a
-    matching file name template or else the last date-like token of the file
-    name (see _file_time_span). Other `history` contents, such as
+    (``HISTORY_DATE_FORMAT``) and the upload date, the last date-like token of
+    the file name (see _file_time_span). Other `history` contents, such as
     ``<script> <data date>`` in the GAW files, hold no processing time.
 
     Args:
         file: Path of the HARP netCDF file.
-        templates: File name templates, see file_naming.
 
     Returns:
         The revision date, or None if no known format matches.
@@ -430,9 +396,6 @@ def _revision_date(
         )
     except ValueError:
         pass
-    info = parse_file_name(file, templates)
-    if info is not None and info.upload is not None:
-        return info.upload
     parsed = _parse_date_token(re.split(r"[-.]", os.path.basename(file))[-2])
     if parsed is None or parsed[1] == "month":
         return None
@@ -453,8 +416,6 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
         filters=[],
         vars_to_read: list[str] = None,
         n_workers: int | None = None,
-        station_prefix: str = "",
-        naming_scheme: str | list[str] | dict | None = None,
     ):
         """
         Args:
@@ -464,20 +425,7 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
             n_workers: Number of processes used to read files in parallel.
                 Defaults to the number of CPUs, at most MAX_DEFAULT_WORKERS.
                 1 reads serially in the current process.
-            station_prefix: Text put in front of every station name, e.g.
-                ``"sinca"`` gives ``sinca271`` for station 271.
-            naming_scheme: How the file names are built, see file_naming: a
-                network name from ``harp_naming_schemes.json`` (``"hkepd"``), a
-                template such as ``"net-{station}-{data_date:%Y%m}-{*}.nc"``, a
-                list of templates, or None to try all known networks. Files
-                with a `site_code` variable use that as station instead.
-
-        Raises:
-            HARPReaderException: If the station of some files cannot be found,
-                before any data is read.
         """
-        self._station_prefix = station_prefix
-        self._templates = resolve_templates(naming_scheme)
         self._filters = filters
         realpath = Path(file).resolve()
 
@@ -507,7 +455,7 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
 
         if os.path.isdir(file):
             self._files, n_seen = _discover_files(
-                Path(realpath), self.FILE_MASK, self._filters, self._templates
+                Path(realpath), self.FILE_MASK, self._filters
             )
             logger.info(
                 f"Found {n_seen} files below {file}, "
@@ -517,43 +465,6 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
                 logger.warning(f"No {self.FILE_MASK} files found below {file}")
         else:
             self._files.append(file)
-        self._check_station_names()
-
-    def _check_station_names(self) -> None:
-        """Fails early if the station of the files cannot be determined.
-
-        Files whose name matches no template must have a `site_code` variable;
-        this is checked on the first such file only, without reading the rest.
-
-        Raises:
-            HARPReaderException: If that file has no `site_code`.
-        """
-        unmatched = [
-            f for f in self._files if parse_file_name(f, self._templates) is None
-        ]
-        if not unmatched:
-            return
-        try:
-            with xr.open_dataset(unmatched[0], engine="netcdf4", decode_cf=False) as dt:
-                has_site_code = "site_code" in dt
-        except OSError as err:
-            raise HARPReaderException(
-                f"Cannot open {unmatched[0]} to find its station: {err}"
-            ) from err
-        if has_site_code:
-            logger.info(
-                f"{len(unmatched)} file names match no naming scheme; "
-                "their stations come from site_code"
-            )
-            return
-        raise HARPReaderException(
-            f"Station unknown for {len(unmatched)} of {len(self._files)} files: "
-            f"no site_code in the file and the name matches no naming scheme, "
-            f"e.g. {[os.path.basename(f) for f in unmatched[:3]]}. Pass "
-            "naming_scheme (network name or template such as "
-            "'net-{station}-{data_date:%Y%m}-{*}.nc') or add the network to "
-            "harp_naming_schemes.json"
-        )
 
     def read(self):
         """reading method"""
@@ -566,7 +477,7 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
         chunks: dict[str, list[tuple[_FileContent, np.ndarray]]] = {}
         units: dict[str, str] = {}
         if n_workers <= 1:
-            loaded = (_load_file(f, self._vars_to_read, self._templates) for f in files)
+            loaded = (_load_file(f, self._vars_to_read) for f in files)
             for content in tqdm(loaded, total=len(files), disable=None):
                 self._collect_file_content(content, chunks, units)
         else:
@@ -576,7 +487,6 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
                     _load_file,
                     files,
                     [self._vars_to_read] * len(files),
-                    [self._templates] * len(files),
                     chunksize=max(1, len(files) // (n_workers * 4)),
                 )
                 for content in tqdm(loaded, total=len(files), disable=None):
@@ -590,14 +500,13 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
         date = datetime.datetime.min
         n_workers = min(self._n_workers, len(self._files))
         if n_workers <= 1:
-            dates = [_revision_date(f, self._templates) for f in self._files]
+            dates = [_revision_date(f) for f in self._files]
         else:
             with ProcessPoolExecutor(max_workers=n_workers) as pool:
                 dates = list(
                     pool.map(
                         _revision_date,
                         self._files,
-                        [self._templates] * len(self._files),
                         chunksize=max(1, len(self._files) // (n_workers * 4)),
                     )
                 )
@@ -624,7 +533,6 @@ class AeronetHARPReader(AutoFilterReaderEngine.AutoFilterReader):
             chunks: Per variable, the (file content, values) of all files so far.
             units: Units per variable, taken from the first file with the variable.
         """
-        content.station = self._station_prefix + content.station
         for varname, (var_units, values) in content.variables.items():
             chunks.setdefault(varname, []).append((content, values))
             if units.setdefault(varname, var_units) != var_units:

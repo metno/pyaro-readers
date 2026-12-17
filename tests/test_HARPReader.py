@@ -14,11 +14,6 @@ from pyaro_readers.harpreader.harpreader import (
     _revision_date,
     _station_name,
 )
-from pyaro_readers.harpreader.file_naming import (
-    HARPReaderException,
-    parse_file_name,
-    resolve_templates,
-)
 
 
 class TestHARPReader(unittest.TestCase):
@@ -73,9 +68,7 @@ class TestHARPReader(unittest.TestCase):
 
 
 class TestHARPStationName(unittest.TestCase):
-    """Station name from site_code, else from the file name template, else error."""
-
-    TEMPLATES = resolve_templates(None)
+    """Station name from site_code, falling back to the file name."""
 
     def _open(self, directory: str, name: str, site_code: bytes | None):
         ds = xr.Dataset({"x": ("time", np.zeros(2))})
@@ -87,131 +80,15 @@ class TestHARPStationName(unittest.TestCase):
 
     def test_site_code(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = self._open(tmp, "airnow-1-202609-x.nc", b"220930002")
+            path = self._open(tmp, "airnow-220930002-202609-x.nc", b"220930002")
             with xr.open_dataset(path) as dt:
-                self.assertEqual(_station_name(dt, path, self.TEMPLATES), "220930002")
+                self.assertEqual(_station_name(dt, path), "220930002")
 
-    def test_unknown_name_without_site_code_raises(self):
+    def test_fallback_to_filename(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = self._open(tmp, "newnet-7-202611-20261201T123336.nc", None)
+            path = self._open(tmp, "sinca-surface-220-999999-001.nc", None)
             with xr.open_dataset(path) as dt:
-                with self.assertRaises(HARPReaderException):
-                    _station_name(dt, path, self.TEMPLATES)
-
-    def test_reader_fails_early(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self._open(tmp, "newnet-7-202611-20261201T123336.nc", None)
-            with self.assertRaises(HARPReaderException):
-                AeronetHARPReader(tmp, n_workers=1)
-            reader = AeronetHARPReader(
-                tmp,
-                n_workers=1,
-                naming_scheme="newnet-{station}-{data_date:%Y%m}-{*}.nc",
-            )
-            self.assertEqual(len(reader._files), 1)
-
-
-class TestHARPNamingSchemes(unittest.TestCase):
-    """Real file names of each network against the registry."""
-
-    CASES = [
-        ("sinca-271-202611-20261201T123336.nc", "271", (2026, 11), (2026, 12, 1)),
-        ("sinca-surface-220-999999-001.nc", "220", None, None),
-        ("hkepd-KT-202511-20260112T165445.nc", "KT", (2025, 11), (2026, 1, 12)),
-        ("twmoe-41-202508-20251014T173403.nc", "41", (2025, 8), (2025, 10, 14)),
-        (
-            "airnow-261630015-202611-20261130T210145.nc",
-            "261630015",
-            (2026, 11),
-            (2026, 11, 30),
-        ),
-        (
-            "mep-rd-3583A-202611-001-20261201T200056.nc",
-            "3583A",
-            (2026, 11),
-            (2026, 12, 1),
-        ),
-        (
-            "gaw-nrt-cmn-20251119T000000-20251119T000000-001-20251221T213005.nc",
-            "cmn",
-            (2025, 11, 19),
-            (2025, 12, 21),
-        ),
-    ]
-
-    def test_registry_names(self):
-        templates = resolve_templates(None)
-        for name, station, data, upload in self.CASES:
-            with self.subTest(name=name):
-                info = parse_file_name(name, templates)
-                self.assertEqual(info.station, station)
-                if data is None:
-                    self.assertIsNone(info.data_date)
-                    continue
-                self.assertEqual(info.data_date.timetuple()[: len(data)], data)
-                self.assertEqual(info.upload.timetuple()[:3], upload)
-
-    def test_network_name_and_inline_template(self):
-        self.assertEqual(
-            parse_file_name(
-                "hkepd-KT-202511-20260112T165445.nc", resolve_templates("hkepd")
-            ).station,
-            "KT",
-        )
-        self.assertIsNone(
-            parse_file_name(
-                "sinca-271-202611-20261201T123336.nc", resolve_templates("hkepd")
-            )
-        )
-        inline = resolve_templates("x-{station}-{data_date:%Y%m%d}-{*}.nc")
-        self.assertEqual(parse_file_name("x-AB-20250102-v1.nc", inline).station, "AB")
-
-    def test_bad_templates(self):
-        for bad in (
-            "x-{station}-{station}.nc",
-            "x-{data_date:%Y}.nc",
-            "x-{station}-{foo}.nc",
-            "x-{station}-{upload:%B}.nc",
-            "x-{station}-{data_date}.nc",
-        ):
-            with self.subTest(template=bad):
-                with self.assertRaises(HARPReaderException):
-                    resolve_templates(bad)
-        with self.assertRaises(HARPReaderException):
-            resolve_templates("nosuchnetwork")
-
-    def test_impossible_date_does_not_match(self):
-        templates = resolve_templates("hkepd")
-        self.assertIsNone(
-            parse_file_name("hkepd-KT-202513-20260112T165445.nc", templates)
-        )
-
-
-class TestHARPStationPrefix(unittest.TestCase):
-    """station_prefix is put in front of the station names."""
-
-    def test_prefix(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ds = xr.Dataset(
-                {
-                    "NO2_volume_mixing_ratio": ("time", np.ones(2), {"units": "ppb"}),
-                    "datetime_start": ("time", np.array([0.0, 1.0])),
-                    "datetime_stop": ("time", np.array([1.0, 2.0])),
-                    "latitude": ("time", np.full(2, 10.0)),
-                    "longitude": ("time", np.full(2, 20.0)),
-                    "altitude": ("time", np.full(2, 5.0)),
-                },
-                attrs={"Conventions": "HARP-1.0"},
-            )
-            ds["datetime_start"].attrs["units"] = "days since 2000-01-01"
-            ds["datetime_stop"].attrs["units"] = "days since 2000-01-01"
-            ds.to_netcdf(os.path.join(tmp, "sinca-271-202611-20261201T123336.nc"))
-            for prefix, expected in (("sinca", "sinca271"), ("", "271")):
-                reader = AeronetHARPReader(tmp, n_workers=1, station_prefix=prefix)
-                self.assertEqual(list(reader.stations()), [expected])
-                self.assertEqual(
-                    set(reader.data("NO2_volume_mixing_ratio").stations), {expected}
-                )
+                self.assertEqual(_station_name(dt, path), "220")
 
 
 class TestHARPRevisionDate(unittest.TestCase):
@@ -250,9 +127,7 @@ class TestHARPRevisionDate(unittest.TestCase):
             self._write(tmp, "nodate.nc", None)
             self._write(tmp, "gaw-nrt-cmn-1-2-001-20261121T203033.nc", "script 1")
             self.assertIsNone(_revision_date(os.path.join(tmp, "nodate.nc")))
-            reader = AeronetHARPReader(
-                tmp, naming_scheme=["{station}.nc", "gaw-nrt-{station}-{*}.nc"]
-            )
+            reader = AeronetHARPReader(tmp)
             self.assertEqual(reader.metadata()["revision"], "261121203033")
 
 
@@ -286,11 +161,7 @@ class TestHARPFileDiscovery(unittest.TestCase):
     def test_recursive_discovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             self._make_tree(tmp)
-            reader = AeronetHARPReader(
-                tmp,
-                n_workers=1,
-                naming_scheme=["{station}.nc"] + list(resolve_templates(None)),
-            )
+            reader = AeronetHARPReader(tmp, n_workers=1)
             self.assertEqual(len(reader._files), len(self.NAMES))
 
     def test_time_filter_skips_files(self):
@@ -301,12 +172,7 @@ class TestHARPFileDiscovery(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             self._make_tree(tmp)
-            reader = AeronetHARPReader(
-                tmp,
-                filters=filters,
-                n_workers=1,
-                naming_scheme=["{station}.nc"] + list(resolve_templates(None)),
-            )
+            reader = AeronetHARPReader(tmp, filters=filters, n_workers=1)
             names = sorted(os.path.basename(f) for f in reader._files)
             self.assertEqual(
                 names,
