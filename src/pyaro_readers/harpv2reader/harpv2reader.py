@@ -130,9 +130,9 @@ def _load_file(
 
         start_time = dt["datetime_start"].to_numpy()
         stop_time = dt["datetime_stop"].to_numpy()
-        assert len(stop_time) == len(start_time), (
-            f"{file}: datetime_start and datetime_stop differ in length"
-        )
+        assert len(stop_time) == len(
+            start_time
+        ), f"{file}: datetime_start and datetime_stop differ in length"
         # start and stop time have been the same in the 1st data revision
         # check that and assume hourly data if it's still the case
         if (stop_time - start_time).sum() == 0:
@@ -225,9 +225,9 @@ def _build_data(
     for content in chunks:
         _, values = content.variables.pop(varname)
         end = pos + len(values)
-        assert len(content.start_time) == len(values), (
-            f"{varname} at {content.station}: values and times differ in length"
-        )
+        assert len(content.start_time) == len(
+            values
+        ), f"{varname} at {content.station}: values and times differ in length"
         out["values"][pos:end] = values
         out["station_ids"][pos:end] = content.station_id
         out["start_times"][pos:end] = content.start_time
@@ -413,9 +413,7 @@ def _discover_files(
         )
         for name in sorted(fnmatch.filter(filenames, mask)):
             n_seen += 1
-            if _span_overlaps_time_filters(
-                _file_time_span(name, templates), filters
-            ):
+            if _span_overlaps_time_filters(_file_time_span(name, templates), filters):
                 selected.append(os.path.join(dirpath, name))
     return sorted(selected), n_seen
 

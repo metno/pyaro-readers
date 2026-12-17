@@ -241,7 +241,10 @@ class TestHARPStorage(unittest.TestCase):
         """History takes priority over upload time, and metadata never reopens files."""
         with tempfile.TemporaryDirectory() as tmp:
             self._write(
-                tmp, "sinca-1-202611-20261201T120000.nc", 5.0, True,
+                tmp,
+                "sinca-1-202611-20261201T120000.nc",
+                5.0,
+                True,
                 "Tue Mar 26 15:01:36 2024: processed",
             )
             self._write(tmp, "sinca-2-202611-20261130T120000.nc", 5.0, True)
