@@ -146,6 +146,13 @@ class TestActrisEbasTimeSeriesReader(unittest.TestCase):
         self.assertIn("NO", omit["variables"])
         self.assertNotIn(False, omit["variables"])
 
+    def test_height_ignore_names(self):
+        names = AerovalConfig.get_height_ignore_names()
+        self.assertIsInstance(names, list)
+        self.assertTrue(names)
+        self.assertEqual(names[0], "Amberd")
+        self.assertNotIn("Station Name", names)
+
 
 if __name__ == "__main__":
     unittest.main()

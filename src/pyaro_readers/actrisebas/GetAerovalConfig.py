@@ -137,6 +137,7 @@ class AerovalConfig(abc.ABC):
         with open(path, encoding="utf-8") as f:
             yaml_data = yaml.load(f, Loader=_StrictBoolLoader) or {}
         ret_data = {}
+        height_ignore_names = AerovalConfig.get_height_ignore_names()
         var_data = yaml_data.pop("variables")
         for year in yaml_data:
             year_dict = {}
@@ -150,13 +151,25 @@ class AerovalConfig(abc.ABC):
                 for var in vars:
                     _year_stations = yaml_data[year][alias]
                     _year_stations.extend(yaml_data[year]["ALL"])
-                    year_dict[year][var] = _year_stations.copy()
+                    _year_stations.extend(
+                        [s for s in height_ignore_names if s not in _year_stations]
+                    )
+                    year_dict[year][var] = sorted(_year_stations)
             year_dict[year]["ALL"] = yaml_data[year]["ALL"]
             try:
                 ret_data[year] = year_dict[year]
             except KeyError:
                 pass
         return ret_data
+
+    @staticmethod
+    def get_height_ignore_names(
+        filename: str = "height_ignore_ebas_names.csv",
+    ) -> list[str]:
+        """read height-ignore station names, excluding the CSV header"""
+        path = Path(__file__).resolve().parent / filename
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()[1:]
 
     @staticmethod
     def get_time_filter_str(start_year: int, end_year: int) -> dict:
